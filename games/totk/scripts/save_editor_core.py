@@ -16,6 +16,7 @@ import tempfile
 from typing import Optional
 
 from equipment_durability_143 import EQUIPMENT_NAMES_ZH_CN, MAX_DURABILITY
+from food_names_zh_cn import FOOD_NAMES_ZH_CN
 from material_names_zh_cn import MATERIAL_NAMES_ZH_CN
 from shrine_names_zh_cn import SHRINE_NAMES_ZH_CN
 
@@ -73,7 +74,7 @@ _BASE_LABELS = {
     "NormalArrow": "普通箭", "Energy_Material_01": "左纳乌能源结晶",
     "Obj_KorokNuts": "克洛格的果实",
 }
-_LABELS = {**MATERIAL_NAMES_ZH_CN, **_BASE_LABELS}
+_LABELS = {**MATERIAL_NAMES_ZH_CN, **FOOD_NAMES_ZH_CN, **_BASE_LABELS}
 _LOCATION_LABELS = {
     "MainField": "海拉鲁大陆",
     "HopesPlateau": "初始空岛",
@@ -103,7 +104,9 @@ class SaveFormatError(ValueError):
 
 def set_game_item_names(names):
     _LABELS.clear()
-    _LABELS.update({**MATERIAL_NAMES_ZH_CN, **names, **_BASE_LABELS})
+    _LABELS.update({
+        **MATERIAL_NAMES_ZH_CN, **FOOD_NAMES_ZH_CN, **names, **_BASE_LABELS
+    })
 
 
 @dataclass(frozen=True)
@@ -119,7 +122,8 @@ class InventoryItem:
         display = _LABELS.get(self.item_id)
         if display is None:
             display = f"未收录名称（{self.item_id}）"
-        category = {"Arrow": "箭", "Material": "素材", "KeyItem": "重要物品",
+        category = {"Arrow": "箭", "Material": "素材", "Food": "料理",
+                    "KeyItem": "重要物品",
                     "SpecialParts": "左纳乌装置"}[self.category]
         return f"{display} · {category} · {self.quantity}/{self.maximum}"
 
@@ -342,7 +346,7 @@ def _inventory_layout(data):
     fields = _parse_field_table(data)
     layout = {}
     ranges = []
-    for category in ("Arrow", "Material"):
+    for category in ("Arrow", "Material", "Food"):
         names, name_count = _array_field(
             data, fields, f"Pouch.{category}.Content.Name", 17, 64
         )
@@ -428,7 +432,8 @@ def read_inventory(progress_path):
             quantity = struct.unpack_from("<i", data, stocks + index * 4)[0]
             if not item_id:
                 continue
-            if not re.fullmatch(r"[A-Za-z0-9_]+", item_id) or quantity < 0:
+            if (not re.fullmatch(r"[A-Za-z0-9_]+", item_id) or quantity < 0 or
+                    category == "Food" and quantity < 1):
                 raise SaveFormatError("背包物品记录无效，拒绝显示或修改。")
             maximum = _quantity_maximum(category, item_id)
             if quantity > maximum:
@@ -821,15 +826,20 @@ def set_item_quantity(slot, item_id, category, quantity,
         return set_rupees(
             slot, quantity, profile=profile, slot_dir=slot_dir
         )
-    if category not in ("Arrow", "Material", "KeyItem", "SpecialParts"):
+    if category not in ("Arrow", "Material", "Food", "KeyItem", "SpecialParts"):
         raise ValueError("不支持此物品类别的数量修改。")
+    if category == "Food" and (
+            not isinstance(item_id, str) or
+            not re.fullmatch(r"[A-Za-z0-9_]+", item_id)):
+        raise ValueError("料理条目无效，请重新扫描存档。")
     maximum = _quantity_maximum(category, item_id)
     if maximum is None:
         raise ValueError("该物品没有经过验证的数量上限。")
     if isinstance(quantity, bool) or not isinstance(quantity, int):
         raise ValueError("数量必须是整数。")
-    if quantity < 0 or quantity > maximum:
-        raise ValueError(f"数量必须在 0 到 {maximum} 之间。")
+    minimum = 1 if category == "Food" else 0
+    if quantity < minimum or quantity > maximum:
+        raise ValueError(f"数量必须在 {minimum} 到 {maximum} 之间。")
 
     directory, progress, backup_root = _save_edit_paths(slot, profile)
 
@@ -858,7 +868,7 @@ def set_item_quantity(slot, item_id, category, quantity,
         if index is None:
             raise ValueError("所选物品已不在该存档中，请重新扫描。")
         current_quantity = struct.unpack_from("<i", current, stocks + index * 4)[0]
-        if current_quantity < 0 or current_quantity > maximum:
+        if current_quantity < minimum or current_quantity > maximum:
             raise ValueError("物品数量不在可支持范围内，拒绝修改。")
         if current_quantity == quantity:
             return {"changed": False, "quantity": quantity, "backup": None}

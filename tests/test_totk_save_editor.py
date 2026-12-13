@@ -21,8 +21,11 @@ def build_progress(duplicate_item=False, lightroots=False, extras=False):
     arrays = [
         (3, "Pouch.Arrow.Content.StockNum", arrow_counts),
         (3, "Pouch.Material.Content.StockNum", material_counts),
+        (3, "Pouch.Food.Content.StockNum", [-1, -1, -1, -1]),
+        (3, "Pouch.Food.Content.Price", [1, 2, 3, 4]),
         (17, "Pouch.Arrow.Content.Name", arrow_names),
         (17, "Pouch.Material.Content.Name", material_names),
+        (17, "Pouch.Food.Content.Name", ["", "", "", ""]),
     ]
     if extras:
         devices = [editor.DEVICE_IDS[0]] + [""] * 59
@@ -735,6 +738,123 @@ class TotkSaveEditor(unittest.TestCase):
             editor.InventoryItem("Item_Unknown_01", "Material", 0, 1).label,
             "未收录名称（Item_Unknown_01） · 素材 · 1/999",
         )
+        self.assertEqual(
+            editor.InventoryItem("Item_Cook_A_01", "Food", 0, 1).label,
+            "烤蘑菇串 · 料理 · 1/999",
+        )
+        self.assertEqual(
+            editor.InventoryItem("Item_Cook_A_02", "Food", 0, 1).label,
+            "蒸蘑菇 · 料理 · 1/999",
+        )
+        self.assertEqual(
+            editor.InventoryItem("Item_Cook_A_05", "Food", 0, 1).label,
+            "蒸肉 · 料理 · 1/999",
+        )
+        self.assertGreaterEqual(len(editor.FOOD_NAMES_ZH_CN), 190)
+
+    def test_game_names_override_bundled_food_names(self):
+        editor.set_game_item_names({"Item_Cook_A_01": "本地游戏名称"})
+        try:
+            self.assertEqual(
+                editor.InventoryItem("Item_Cook_A_01", "Food", 0, 1).label,
+                "本地游戏名称 · 料理 · 1/999",
+            )
+            self.assertEqual(
+                editor.InventoryItem("Item_Cook_A_02", "Food", 0, 1).label,
+                "蒸蘑菇 · 料理 · 1/999",
+            )
+        finally:
+            editor.set_game_item_names({})
+
+    def test_food_quantity_edit_only_changes_existing_food_stock(self):
+        progress = self.slot_dir / "progress.sav"
+        data = bytearray(progress.read_bytes())
+        fields = editor._parse_field_table(data)
+        names, _ = editor._array_field(
+            data, fields, "Pouch.Food.Content.Name", 17, 64
+        )
+        stocks, _ = editor._array_field(
+            data, fields, "Pouch.Food.Content.StockNum", 3, 4
+        )
+        item_id = b"Item_Cook_A_01"
+        data[names:names + 64] = item_id.ljust(64, b"\0")
+        struct.pack_into("<i", data, stocks, 2)
+        progress.write_bytes(data)
+        original = bytes(data)
+        slot = self.slot()
+
+        foods = [item for item in editor.read_inventory(progress)
+                 if item.category == "Food"]
+        self.assertEqual([(item.item_id, item.quantity, item.maximum)
+                          for item in foods], [("Item_Cook_A_01", 2, 999)])
+        self.assertIn("料理", foods[0].label)
+        with mock.patch.object(editor, "DATA_DIR", self.backup_root):
+            result = editor.set_item_quantity(
+                slot, "Item_Cook_A_01", "Food", 999,
+                profile=self.profile, slot_dir=self.game_lock, item_index=0,
+            )
+
+        modified = progress.read_bytes()
+        changed_offsets = {
+            index for index, (before, after) in
+            enumerate(zip(original, modified)) if before != after
+        }
+        self.assertTrue(changed_offsets)
+        self.assertTrue(changed_offsets <= set(range(stocks, stocks + 4)))
+        self.assertEqual(struct.unpack_from("<i", modified, stocks)[0], 999)
+        self.assertEqual((Path(result["backup"]) / "progress.sav").read_bytes(),
+                         original)
+        self.assertEqual(
+            next(item for item in editor.read_inventory(progress)
+                 if item.category == "Food").quantity,
+            999,
+        )
+
+    def test_food_quantity_must_remain_between_one_and_999(self):
+        progress = self.slot_dir / "progress.sav"
+        data = bytearray(progress.read_bytes())
+        fields = editor._parse_field_table(data)
+        names, _ = editor._array_field(
+            data, fields, "Pouch.Food.Content.Name", 17, 64
+        )
+        stocks, _ = editor._array_field(
+            data, fields, "Pouch.Food.Content.StockNum", 3, 4
+        )
+        data[names:names + 64] = b"Item_Cook_A_01".ljust(64, b"\0")
+        struct.pack_into("<i", data, stocks, 2)
+        progress.write_bytes(data)
+        slot = self.slot()
+        for item_id, quantity, message in (
+                ("Item_Cook_A_01", 0, "数量必须"),
+                ("Item_Cook_A_01", 1000, "数量必须"),
+                ("", 5, "料理条目无效")):
+            with self.subTest(item_id=item_id, quantity=quantity), \
+                    self.assertRaisesRegex(ValueError, message):
+                editor.set_item_quantity(
+                    slot, item_id, "Food", quantity,
+                    profile=self.profile, slot_dir=self.game_lock, item_index=0,
+                )
+        self.assertFalse(self.backup_root.exists())
+
+    def test_food_editor_category_and_maximum_control(self):
+        try:
+            import offline_save_editor as gui
+        except ModuleNotFoundError as error:
+            if error.name == "tkinter":
+                self.skipTest("tkinter is not installed")
+            raise
+        item = editor.InventoryItem("Item_Cook_A_01", "Food", 0, 3)
+        app = mock.MagicMock()
+        app.item_by_label = {"料理": item}
+        app.item_var.get.return_value = "料理"
+
+        self.assertEqual(gui._CATEGORY_TO_STORAGE["料理"], "Food")
+        gui.SaveEditor.on_item_selected(app)
+        app.quantity_spin.configure.assert_any_call(
+            from_=1, to=999, state="normal"
+        )
+        gui.SaveEditor.set_to_maximum(app)
+        app.quantity_var.set.assert_called_with("999")
 
     def test_rupee_field_is_read_from_direct_scalar(self):
         balance = editor.read_rupees(self.slot_dir / "progress.sav")

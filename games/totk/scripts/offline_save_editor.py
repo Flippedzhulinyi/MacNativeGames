@@ -15,6 +15,7 @@ from game_item_names import read_game_item_names
 
 
 _CATEGORY_TO_STORAGE = {
+    "料理": "Food",
     "素材": "Material",
     "箭": "Arrow",
     "武器": "Weapon",
@@ -526,7 +527,8 @@ class SaveEditor:
         is_equipment = wanted in ("Weapon", "Shield", "Bow")
         self.quantity_title.configure(
             text=("设置耐久" if is_equipment else
-                  "设置卢比" if wanted == "Rupee" else "设置数量")
+                  "设置卢比" if wanted == "Rupee" else
+                  "设置料理数量" if wanted == "Food" else "设置数量")
         )
         self.maximum_label.configure(text="选择条目后显示上限")
         self.current_label.configure(
@@ -556,10 +558,13 @@ class SaveEditor:
         value = (self.selected_item.durability if is_equipment
                  else self.selected_item.quantity)
         maximum = self.selected_item.maximum
+        minimum = 1 if self.selected_item.category == "Food" else 0
         self.quantity_var.set(str(value))
         self.quantity_title.configure(
             text=("设置耐久" if is_equipment else
-                  "设置卢比" if is_rupees else "设置数量")
+                  "设置卢比" if is_rupees else
+                  "设置料理数量" if self.selected_item.category == "Food"
+                  else "设置数量")
         )
         if maximum is None:
             self.maximum_label.configure(text="上限未知，不能修改")
@@ -567,7 +572,7 @@ class SaveEditor:
             self.quantity_spin.configure(state="disabled")
             self.limit_bar.configure(maximum=1, value=0)
         else:
-            self.quantity_spin.configure(from_=0, to=maximum, state="normal")
+            self.quantity_spin.configure(from_=minimum, to=maximum, state="normal")
             self.maximum_label.configure(
                 text=(f"耐久上限 {maximum}" if is_equipment else
                       f"卢比上限 {maximum:,}" if is_rupees else
@@ -588,7 +593,7 @@ class SaveEditor:
                   if is_equipment else
                   "卢比范围 0–999,999     ·     修改前备份整个存档槽"
                   if is_rupees else
-                  f"数量范围 0–{maximum:,}     ·     修改前备份整个存档槽"
+                  f"数量范围 {minimum}–{maximum:,}     ·     修改前备份整个存档槽"
                   if maximum is not None else "没有可靠上限，无法修改")
         )
         self._update_apply_state()
@@ -1036,7 +1041,10 @@ class SaveEditor:
         item = self.selected_item
         is_equipment = isinstance(item, core.EquipmentItem)
         is_rupees = item.category == "Rupee"
-        measure = "耐久" if is_equipment else "卢比" if is_rupees else "数量"
+        is_food = item.category == "Food"
+        minimum = 1 if is_food else 0
+        measure = ("耐久" if is_equipment else "卢比" if is_rupees else
+                   "料理数量" if is_food else "数量")
         if item.maximum is None:
             _show_dialog(self.root, "无法修改", "没有这件装备的可靠耐久上限数据，拒绝修改。")
             return
@@ -1045,15 +1053,15 @@ class SaveEditor:
             _show_dialog(
                 self.root,
                 f"{measure}无效",
-                f"请输入 0 到 {item.maximum} 之间的整数。",
+                f"请输入 {minimum} 到 {item.maximum} 之间的整数。",
             )
             return
         value = int(text)
-        if not 0 <= value <= item.maximum:
+        if not minimum <= value <= item.maximum:
             _show_dialog(
                 self.root,
                 f"超过{measure}上限",
-                f"{item.label.split(' · ')[0]} 的{measure}只能在 0 到 "
+                f"{item.label.split(' · ')[0]} 的{measure}只能在 {minimum} 到 "
                 f"{item.maximum} 之间。",
             )
             return
